@@ -27,6 +27,7 @@
 #include "srsran/e2/e2sm/e2sm_manager.h"
 #include "srsran/e2/subscription/e2_subscription.h"
 #include "srsran/support/async/fifo_async_task_scheduler.h"
+#include "srsran/support/timers.h"
 
 namespace srsran {
 
@@ -44,12 +45,24 @@ public:
   void on_e2_disconnection() override;
 
 private:
+  /// Connects to the Near-RT RIC and, if that works, starts the E2 Setup. On failure, retries later.
+  /// Runs on task_exec.
+  void connect_and_setup();
+  /// Arms the reconnection timer. Runs on task_exec.
+  void schedule_reconnect();
+
   srslog::basic_logger&    logger;
   const e2ap_configuration cfg;
 
   // Handler for E2AP tasks.
   task_executor&            task_exec;
   fifo_async_task_scheduler main_ctrl_loop;
+
+  /// Reconnection to the Near-RT RIC after a failed connection or a lost one (no reconnect existed before).
+  static constexpr std::chrono::milliseconds reconnect_period{5000};
+  unique_timer                               reconnect_timer;
+  /// Set once stop() was called; accessed on task_exec only.
+  bool stopping = false;
 
   std::unique_ptr<e2sm_manager>              e2sm_mngr         = nullptr;
   std::unique_ptr<e2_subscription_manager>   subscription_mngr = nullptr;

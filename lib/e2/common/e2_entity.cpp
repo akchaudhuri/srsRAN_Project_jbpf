@@ -41,6 +41,8 @@ e2_entity::e2_entity(e2_agent_dependencies&& dependencies) :
     subscription_mngr->add_ran_function_oid(ran_func_id, oid);
   }
 
+  reconnect_timer = dependencies.timers->create_timer();
+
   e2ap = std::make_unique<e2_impl>(logger,
                                    cfg,
                                    *this,
@@ -53,36 +55,61 @@ e2_entity::e2_entity(e2_agent_dependencies&& dependencies) :
 
 void e2_entity::start()
 {
-  // Create e2ap (sctp) connection to RIC
-  e2ap->handle_e2_tnl_connection_request();
-
-  if (not task_exec.execute([this]() {
-        main_ctrl_loop.schedule([this](coro_context<async_task<void>>& ctx) {
-          CORO_BEGIN(ctx);
-
-          // Send E2AP Setup Request and await for E2AP setup response.
-          CORO_AWAIT(e2ap->start_initial_e2_setup_routine());
-
-          CORO_RETURN();
-        });
-      })) {
-    report_fatal_error("Unable to initiate E2AP setup procedure");
+  // Connect and run the E2 Setup on the E2 executor. A RIC that isn't reachable no longer aborts the gNB: the
+  // connection is retried every reconnect_period until it succeeds.
+  if (not task_exec.execute([this]() { connect_and_setup(); })) {
+    report_fatal_error("Unable to initiate E2AP connection procedure");
   }
+}
+
+void e2_entity::connect_and_setup()
+{
+  if (stopping) {
+    return;
+  }
+
+  // Create e2ap (sctp) connection to RIC.
+  if (not e2ap->handle_e2_tnl_connection_request()) {
+    logger.warning("Could not connect to the Near-RT RIC. Retrying in {} ms", reconnect_period.count());
+    fmt::print("E2: could not connect to the Near-RT RIC. Retrying in {} ms\n", reconnect_period.count());
+    schedule_reconnect();
+    return;
+  }
+
+  main_ctrl_loop.schedule([this](coro_context<async_task<void>>& ctx) {
+    CORO_BEGIN(ctx);
+
+    // Send E2AP Setup Request and await for E2AP setup response.
+    CORO_AWAIT(e2ap->start_initial_e2_setup_routine());
+
+    CORO_RETURN();
+  });
+}
+
+void e2_entity::schedule_reconnect()
+{
+  if (stopping) {
+    return;
+  }
+  reconnect_timer.set(reconnect_period, [this](timer_id_t /*tid*/) { connect_and_setup(); });
+  reconnect_timer.run();
 }
 
 void e2_entity::stop()
 {
   if (not task_exec.execute([this]() {
+        stopping = true;
+        reconnect_timer.stop();
         main_ctrl_loop.schedule([this](coro_context<async_task<void>>& ctx) {
           CORO_BEGIN(ctx);
 
-          // Send E2AP Setup Request and await for E2AP setup response.
+          // Remove the E2 TNL association, if any.
           CORO_AWAIT(e2ap->handle_e2_disconnection_request());
 
           CORO_RETURN();
         });
       })) {
-    report_fatal_error("Unable to initiate E2AP setup procedure");
+    report_fatal_error("Unable to initiate E2AP disconnection procedure");
   }
 }
 
@@ -91,4 +118,11 @@ void e2_entity::on_e2_disconnection()
   logger.info("E2 connection was closed.");
   // TODO: notify all components about the E2 disconnection (e.g., stop running indication procedures).
   subscription_mngr->stop();
+
+  // Reconnect: the RIC may come back (e.g. after a restart). A new E2 Setup follows the new connection.
+  if (not stopping) {
+    logger.warning("E2 connection to the Near-RT RIC lost. Reconnecting every {} ms", reconnect_period.count());
+    fmt::print("E2: connection to the Near-RT RIC lost. Reconnecting every {} ms\n", reconnect_period.count());
+    schedule_reconnect();
+  }
 }

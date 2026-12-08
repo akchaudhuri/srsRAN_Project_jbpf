@@ -41,6 +41,13 @@ inline e2_sctp_gateway_config generate_e2_client_gateway_config(const e2_config&
   e2ap_sctp.connect_port    = e2_cfg.port;
   e2ap_sctp.ppid            = ppid;
   e2ap_sctp.bind_address    = e2_cfg.bind_addr;
+  // Pass the configured SCTP timers to the socket, as the N2 client does. Without them the kernel defaults
+  // apply and a connect to an absent RIC blocks for about 75 s (Linux: 8 INIT attempts, RTO up to 60 s).
+  e2ap_sctp.rto_initial       = std::chrono::milliseconds{e2_cfg.sctp_rto_initial};
+  e2ap_sctp.rto_min           = std::chrono::milliseconds{e2_cfg.sctp_rto_min};
+  e2ap_sctp.rto_max           = std::chrono::milliseconds{e2_cfg.sctp_rto_max};
+  e2ap_sctp.init_max_attempts = e2_cfg.sctp_init_max_attempts;
+  e2ap_sctp.max_init_timeo    = std::chrono::milliseconds{e2_cfg.sctp_max_init_timeo};
 
   const std::string logger_id = (ppid == E2_DU_PPID)   ? "E2-DU"
                                 : (ppid == E2_UP_PPID) ? "E2-CU-UP"
