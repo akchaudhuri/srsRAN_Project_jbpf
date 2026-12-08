@@ -53,6 +53,10 @@ e2_impl::e2_impl(srslog::basic_logger&     logger_,
 
 bool e2_impl::handle_e2_tnl_connection_request()
 {
+  // Drop the Tx channel of a previous (lost) connection first. Its destructor resets the connection handler's
+  // Tx notifier, which it only references: if it ran after connect_to_ric(), it would take down the new
+  // association just set up (seen as "Dropping E2AP Tx PDU. Cause: The E2 TNL association is down").
+  tx_pdu_notifier.reset();
   tx_pdu_notifier = connection_handler.connect_to_ric();
   return tx_pdu_notifier != nullptr;
 }
